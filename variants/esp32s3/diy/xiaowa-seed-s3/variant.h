@@ -26,7 +26,7 @@
 #define USE_SX1262 // E22-900, E22P-868, E22P-915 series
 #define USE_SX1268 // E22-400 series
 
-#define SX126X_MAX_POWER 14 //E22-P 
+#define SX126X_MAX_POWER 22 //E22-P 
 #define SX126X_DIO3_TCXO_VOLTAGE 1.8 // E22 series TCXO reference voltage
 #define SX126X_DIO2_AS_RF_SWITCH
 
