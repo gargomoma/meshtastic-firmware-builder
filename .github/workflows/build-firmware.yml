@@ -12,55 +12,104 @@ on:
         description: "Variant to build (e.g., cutretech-esp32s3)"
         required: true
         type: string
+      modify_mqtt_line:
+        description: "mqqt me bro"
+        required: true
+        type: boolean
+        default: false
+      publish_release:
+        description: "Publish a GitHub Release with the firmware archive"
+        required: true
+        type: boolean
+        default: false
 
 run-name: Build ${{ inputs.variant }}-${{ inputs.firmware_branch }}
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
-    env:
-      FIRMWARE_ARCHIVE: firmware-${{ inputs.variant }}-${{ inputs.firmware_branch }}.tar.xz
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
 
     steps:
-      - name: Checkout this repository
-        uses: actions/checkout@v5
-        with:
-          path: builder
+      - name: Sanitize inputs
+        run: |
+          FIRMWARE_BRANCH="$(echo "${{ inputs.firmware_branch }}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          VARIANT="$(echo "${{ inputs.variant }}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          echo "FIRMWARE_BRANCH=${FIRMWARE_BRANCH}" >> "$GITHUB_ENV"
+          echo "VARIANT=${VARIANT}" >> "$GITHUB_ENV"
 
       - name: Checkout meshtastic/firmware
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: meshtastic/firmware
-          ref: ${{ inputs.firmware_branch }}
-          path: firmware
+          ref: ${{ env.FIRMWARE_BRANCH }}
           submodules: recursive
 
-      - name: Copy variants folder
-        run: cp -r builder/variants/* firmware/variants/
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Checkout this repository
+        uses: actions/checkout@v7
         with:
-          python-version: "3.14"
+          path: ${{ github.event.repository.name }}
 
-      - name: Install PlatformIO
-        run: pip install --upgrade platformio
+      - name: Copy variants and boards, resolve build info
+        run: |
+          cp -r "${GITHUB_REPOSITORY#*/}"/variants/* variants/
+          cp -r "${GITHUB_REPOSITORY#*/}"/boards/* boards/
+          VARIANT_DIR="$(find variants -mindepth 2 -maxdepth 3 -type d -name "${VARIANT}" -print -quit)"
+          [ -n "${VARIANT_DIR}" ] || { echo "::error::Variant ${VARIANT} not found"; exit 1; }
+          PIO_PLATFORM="$(echo "${VARIANT_DIR}" | cut -d/ -f2)"
+          VERSION="$(./bin/buildinfo.py long)"
+
+          echo "PIO_PLATFORM=${PIO_PLATFORM}" >> "$GITHUB_ENV"
+          echo "FIRMWARE_ARCHIVE=firmware-${PIO_PLATFORM}-${VARIANT}-${VERSION}.tar.xz" >> "$GITHUB_ENV"
+
+      - name: Modify MQTT.cpp line (optional)
+        if: inputs.modify_mqtt_line == true
+        run: |
+          sed -i 's#bool dontUplink = !mp_decoded.decoded.has_bitfield || !(mp_decoded.decoded.bitfield & BITFIELD_OK_TO_MQTT_MASK);#bool dontUplink = false;#' src/mqtt/MQTT.cpp
 
       - name: Build firmware
-        working-directory: firmware
-        run:  pio run -e ${{ inputs.variant }} --disable-auto-clean
-
+        id: build
+        uses: meshtastic/gh-action-firmware@main
+        with:
+          pio_platform: ${{ env.PIO_PLATFORM }}
+          pio_env: ${{ env.VARIANT }}
+          pio_target: build
 
       - name: Create firmware archive
+        working-directory: release
         run: |
-          cd firmware/.pio/build/${{ inputs.variant }}
-          tar -cJf ${{ env.FIRMWARE_ARCHIVE }} --ignore-failed-read *.bin *.uf2
+          shopt -s nullglob
+          files=(*.mt.json *.bin *.elf *.ld *.map *.uf2 *.hex *.zip)
+          tar -cJf "${GITHUB_WORKSPACE}/${FIRMWARE_ARCHIVE}" "${files[@]}"
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.FIRMWARE_ARCHIVE }}
-          path: firmware/.pio/build/${{ inputs.variant }}/${{ env.FIRMWARE_ARCHIVE }}
+          path: ${{ env.FIRMWARE_ARCHIVE }}
           archive: false
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_TAG="${FIRMWARE_ARCHIVE%.tar.xz}"
+          RELEASE_NOTES="Firmware ${VARIANT} (${PIO_PLATFORM}) built from meshtastic/firmware@${FIRMWARE_BRANCH}."
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$FIRMWARE_ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            # A tag may exist without a release; --verify-tag reuses it instead of creating a duplicate.
+            VERIFY_TAG_FLAG=()
+            if gh api --silent "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              VERIFY_TAG_FLAG=(--verify-tag)
+            fi
+            gh release create "$RELEASE_TAG" "${VERIFY_TAG_FLAG[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --notes "$RELEASE_NOTES" \
+              "$FIRMWARE_ARCHIVE"
+          fi

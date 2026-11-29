@@ -9,7 +9,7 @@
 #define I2C_SCL 2
 
 // Neopixel and regular led shares the same pin, leaving neopixel bc it's cooler.
-//#define LED_PIN 48
+//#define LED_POWER 48
 //#define LED_STATE_ON 1
 
 #define HAS_NEOPIXEL                         // Enable the use of neopixels
@@ -19,7 +19,8 @@
 
 #define BATTERY_PIN 7 // Board uses pin3 but measures after the LDO
 #define ADC_MULTIPLIER 2.0 // Adjust in configuration if needed, in my case ~2.025
-#define ADC_CHANNEL ADC1_GPIO7_CHANNEL
+#define ADC_CHANNEL ADC_CHANNEL_6
+#define BATTERY_SENSE_RESOLUTION_BITS 12
 
 #define USE_SX1262 // E22-900, E22P-868, E22P-915 series
 #define USE_SX1268 // E22-400 series
